@@ -1,0 +1,44 @@
+name: ARMv7 LibVLC build audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/armv7-audit.yml'
+      - 'scripts/build-audit.sh'
+permissions:
+  contents: read
+concurrency:
+  group: armv7-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      IMAGE: registry.videolan.org/vlc-debian-android-3.0:20250626142950
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and identify upstream build image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+          docker pull "$IMAGE"
+          docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" | tee audit/image-digests.txt
+          df -h .
+      - name: Build and collect audit evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/bash -v "$PWD:/work" -w /work "$IMAGE" /work/scripts/build-audit.sh
+      - name: Retain audit evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: libvlc-3.6.5-armv7-audit
+          path: audit/
+          retention-days: 7
+          if-no-files-found: warn
