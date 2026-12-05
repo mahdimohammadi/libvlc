@@ -23,6 +23,7 @@ test -n "${ANDROID_NDK:-}"
 } > "$audit/toolchain.txt" 2>&1
 ./buildsystem/get-vlc.sh
 git -C vlc merge-base --is-ancestor c9dde25a62c4612d71250c4eb845154e0ea9e13e HEAD
+test "$(git -C vlc rev-parse HEAD^{tree})" = 51cd6594e1e0fde1173801b1b0e1ce0df9dd216c
 git -C vlc log -1 --format='%H %T %s' > "$audit/vlc-revision.txt"
 git -C vlc diff --stat c9dde25a62c4612d71250c4eb845154e0ea9e13e HEAD >> "$audit/vlc-revision.txt"
 # The upstream contrib license switch does not exclude GPL VLC plugins.
@@ -44,7 +45,7 @@ guard = '''    # Inspect the license metadata actually embedded in the archive.
     marker_file="$VU_AUDIT_DIR/.module-strings"
     strings -a "$file" > "$marker_file"
     case "$name" in
-        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate)
+        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate|hqdn3d)
             printf '%s\\t%s\\n' "$name" "EXCLUDE_KNOWN_GPL" >> "$VU_AUDIT_DIR/module-license-screen.tsv"
             continue ;;
     esac
@@ -70,13 +71,44 @@ for task in ("luaPlaylistCopy", "luaMetaCopy", "luaModuleCopy"):
     assert s.count(needle) == 1
     s = s.replace(needle, "")
 p.write_text(s)
+# Preserve actual linker selection rather than inferring it from a list of -l flags.
+p = Path("libvlc/jni/Android.mk")
+s = p.read_text()
+needle = 'LOCAL_LDFLAGS := -L$(VLC_CONTRIB)/lib'
+assert s.count(needle) == 1
+s = s.replace(needle, needle + '\nLOCAL_LDFLAGS += -Wl,-Map,/work/audit/libvlc-link.map')
+p.write_text(s)
 PY
-git diff -- buildsystem/compile-libvlc.sh libvlc/build.gradle > "$audit/local-license-filter.patch"
+git diff -- buildsystem/compile-libvlc.sh libvlc/build.gradle libvlc/jni/Android.mk > "$audit/local-license-filter.patch"
 git -C vlc grep -n -E 'VLC_MODULE_LICENSE|VLC_LICENSE_(GPL|LGPL)' -- include/vlc_plugin.h modules > "$audit/source-license-macros.txt"
 printf 'module\tmetadata_screen\n' > "$audit/module-license-screen.tsv"
 printf 'module\tarchive_member\n' > "$audit/module-archive-members.tsv"
 ./buildsystem/compile-libvlc.sh -a armeabi-v7a --license a --release
 rm -f "$audit/.module-strings"
+test -s "$audit/libvlc-link.map"
+if grep -Eq '^hqdn3d[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
+    echo 'BLOCK: GPL-denoise header module retained.'
+    exit 1
+fi
+# Compiler-generated dependency records reveal included headers, including
+# headers with licenses different from their containing plugin metadata.
+# Records cover all compiled modules, including those excluded from final link.
+find vlc/build-android-arm-linux-androideabi -type f \
+  \( -name '*.Plo' -o -name '*.Po' -o -name '*.d' \) -print0 > "$root/compile-deps.paths"
+test -s "$root/compile-deps.paths"
+tar -czf "$audit/compile-deps.tar.gz" --null -T "$root/compile-deps.paths"
+find vlc/contrib/contrib-android-arm-linux-androideabi -type f \
+  \( -name 'CMakeCache.txt' -o -name 'compile_commands.json' -o -name 'link.txt' -o -name 'meson-info.json' -o -name 'intro-targets.json' -o -name 'config.log' -o -name 'config.mak' \) -print0 > "$root/contrib-config.paths"
+tar -czf "$audit/contrib-build-configs.tar.gz" --null -T "$root/contrib-config.paths"
+# Inventory target archive members. Some archives may be supplied on the
+# linker command line but not contribute an object: the map resolves this.
+printf 'archive\tmember\n' > "$audit/contrib-archive-members.tsv"
+while IFS= read -r -d '' archive; do
+    ar t "$archive" | sed "s/^/$(basename "$archive")\t/" >> "$audit/contrib-archive-members.tsv"
+done < <(find vlc/contrib/arm-linux-androideabi/lib -maxdepth 1 -type f -name '*.a' -print0)
+# NDK runtime and toolchain notices are separate from contrib license files.
+find "$ANDROID_NDK" -maxdepth 2 -type f \( -iname 'notice*' -o -iname 'license*' \) -print0 > "$root/ndk-notice.paths"
+tar -czf "$audit/ndk-notices.tar.gz" --null -T "$root/ndk-notice.paths"
 grep -q 'KEEP_LGPL_METADATA' "$audit/module-license-screen.tsv"
 # Ensure the native paths required for the local playback use case survive.
 for required in avi avcodec avformat mediacodec android_display mkv mp4 mjpeg; do
@@ -158,6 +190,9 @@ test -s "$root/license-paths"
 tar -czf "$audit/source-license-files.tar.gz" --null -T "$root/license-paths"
 cp "$audit/source-license-files.tar.gz" "$bundle/source/"
 cp "$audit/configs.tar.gz" "$bundle/source/"
+for evidence in libvlc-link.map compile-deps.tar.gz contrib-build-configs.tar.gz contrib-archive-members.tsv ndk-notices.tar.gz; do
+    cp "$audit/$evidence" "$bundle/source/"
+done
 cp "$audit/static-modules.c.txt" "$bundle/source/"
 cp "$audit/module-license-screen.tsv" "$bundle/source/"
 cp "$audit/contrib-source-sha256.txt" "$bundle/source/"
