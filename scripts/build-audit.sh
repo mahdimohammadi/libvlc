@@ -45,7 +45,7 @@ guard = '''    # Inspect the license metadata actually embedded in the archive.
     marker_file="$VU_AUDIT_DIR/.module-strings"
     strings -a "$file" > "$marker_file"
     case "$name" in
-        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate|hqdn3d)
+        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate|hqdn3d|deinterlace)
             printf '%s\\t%s\\n' "$name" "EXCLUDE_KNOWN_GPL" >> "$VU_AUDIT_DIR/module-license-screen.tsv"
             continue ;;
     esac
@@ -86,8 +86,12 @@ printf 'module\tarchive_member\n' > "$audit/module-archive-members.tsv"
 ./buildsystem/compile-libvlc.sh -a armeabi-v7a --license a --release
 rm -f "$audit/.module-strings"
 test -s "$audit/libvlc-link.map"
-if grep -Eq '^hqdn3d[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
-    echo 'BLOCK: GPL-denoise header module retained.'
+if grep -Eq '^(hqdn3d|deinterlace)[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
+    echo 'BLOCK: modules with GPL implementation headers retained.'
+    exit 1
+fi
+if grep -Eq '/lib(hqdn3d|deinterlace)_plugin\.a\(' "$audit/libvlc-link.map"; then
+    echo 'BLOCK: excluded plugin occurs in final linker map.'
     exit 1
 fi
 # Compiler-generated dependency records reveal included headers, including
@@ -102,6 +106,19 @@ find vlc/contrib/contrib-android-arm-linux-androideabi -type f \
 tar -czf "$audit/contrib-build-configs.tar.gz" --null -T "$root/contrib-config.paths"
 # Inventory target archive members. Some archives may be supplied on the
 # linker command line but not contribute an object: the map resolves this.
+# Record original compilation units from archive DWARF where available.
+# This helps resolve duplicate and libtool-renamed object basenames.
+# Absence of debug info is not a license pass; warnings stay in evidence.
+readelf --version > "$audit/readelf-version.txt"
+: > "$audit/dwarf-warnings.txt"
+: > "$audit/archive-compilation-units.txt"
+while IFS= read -r -d '' archive; do
+    printf '\nARCHIVE %s\n' "$archive" >> "$audit/archive-compilation-units.txt"
+    if ! readelf --debug-dump=info --dwarf-depth=1 "$archive" 2>> "$audit/dwarf-warnings.txt" | awk '/^File:|Compilation Unit @|DW_TAG_compile_unit|DW_AT_name|DW_AT_comp_dir/' >> "$audit/archive-compilation-units.txt"; then
+        printf 'DWARF_READ_FAILED %s\n' "$archive" >> "$audit/dwarf-warnings.txt"
+    fi
+done < <(find vlc/build-android-arm-linux-androideabi/install/lib/vlc/plugins vlc/contrib/arm-linux-androideabi/lib -maxdepth 1 -type f -name '*.a' -print0; find vlc/build-android-arm-linux-androideabi/src/.libs vlc/build-android-arm-linux-androideabi/lib/.libs vlc/build-android-arm-linux-androideabi/compat/.libs -maxdepth 1 -type f -name '*.a' -print0)
+test -s "$audit/archive-compilation-units.txt"
 printf 'archive\tmember\n' > "$audit/contrib-archive-members.tsv"
 while IFS= read -r -d '' archive; do
     ar t "$archive" | sed "s/^/$(basename "$archive")\t/" >> "$audit/contrib-archive-members.tsv"
@@ -190,7 +207,7 @@ test -s "$root/license-paths"
 tar -czf "$audit/source-license-files.tar.gz" --null -T "$root/license-paths"
 cp "$audit/source-license-files.tar.gz" "$bundle/source/"
 cp "$audit/configs.tar.gz" "$bundle/source/"
-for evidence in libvlc-link.map compile-deps.tar.gz contrib-build-configs.tar.gz contrib-archive-members.tsv ndk-notices.tar.gz; do
+for evidence in libvlc-link.map compile-deps.tar.gz contrib-build-configs.tar.gz contrib-archive-members.tsv ndk-notices.tar.gz archive-compilation-units.txt dwarf-warnings.txt readelf-version.txt; do
     cp "$audit/$evidence" "$bundle/source/"
 done
 cp "$audit/static-modules.c.txt" "$bundle/source/"
