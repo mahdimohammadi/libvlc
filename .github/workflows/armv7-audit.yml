@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      IMAGE: registry.videolan.org/vlc-debian-android-3.0:20250626142950
+      IMAGE: registry.videolan.org/vlc-debian-android-3.0@sha256:49468ecba3d17429441eb0cd2e1e55e81ee7ae047cbe835829f107655e238507
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,20 +25,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p audit
+          mkdir -p build-work/audit
           docker pull "$IMAGE"
-          docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" | tee audit/image-digests.txt
+          docker image inspect --format '{{json .RepoDigests}}' "$IMAGE" | tee build-work/audit/image-digests.txt
           df -h .
       - name: Build and collect audit evidence
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint /bin/bash -v "$PWD:/work" -w /work "$IMAGE" /work/scripts/build-audit.sh
+          uid="$(docker run --rm --entrypoint id "$IMAGE" -u)"
+          gid="$(docker run --rm --entrypoint id "$IMAGE" -g)"
+          [[ "$uid" =~ ^[0-9]+$ && "$gid" =~ ^[0-9]+$ ]]
+          echo "Container UID:GID $uid:$gid"
+          # Change ownership only of the disposable build workspace.
+          sudo chown -R "$uid:$gid" build-work
+          trap 'sudo chown -R "$(id -u):$(id -g)" build-work/audit' EXIT
+          docker run --rm --entrypoint /bin/bash -v "$PWD/build-work:/work" -v "$PWD/scripts/build-audit.sh:/build-audit.sh:ro" -w /work "$IMAGE" /bin/bash -c 'id; test -w /work; test -w /work/audit; exec bash /build-audit.sh'
       - name: Retain audit evidence only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: libvlc-3.6.5-armv7-audit
-          path: audit/
+          path: build-work/audit/
           retention-days: 7
           if-no-files-found: warn
