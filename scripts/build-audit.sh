@@ -115,4 +115,69 @@ if grep -Eq -- '--enable-(gpl|nonfree)([[:space:]]|$)|license: GPL|Licensed unde
 fi
 grep -q 'libavcodec license: LGPL' "$audit/native-license-config.txt"
 grep -q 'libavformat license: LGPL' "$audit/native-license-config.txt"
-echo 'Build completed; archive metadata screen passed. Full source and dependency review still required. No binary uploaded.'
+echo 'Build completed; archive metadata screen passed. Full source and dependency review still required.'
+
+# Internal test delivery ONLY; public CI never uploads a plaintext AAR.
+# The recipient certificate is public, its private key stays on the lab.
+bundle="$root/internal-test"
+mkdir -p "$bundle/source"
+cp "$aar" "$bundle/libvlc-3.6.5-armv7-test.aar"
+cp /build-audit.sh "$bundle/source/build-audit.sh"
+cp "$audit/local-license-filter.patch" "$bundle/source/"
+git archive --format=tar.gz --prefix=libvlcjni/ HEAD > "$bundle/source/libvlcjni.tar.gz"
+git -C vlc archive --format=tar.gz --prefix=vlc/ HEAD > "$bundle/source/vlc-patched.tar.gz"
+tar -cf "$bundle/source/contrib-downloads.tar" vlc/contrib/tarballs
+find vlc/extras/tools -maxdepth 1 -type f \( -name '*.tar*' -o -name '*.zip' \) -print0 > "$root/tool-download-paths"
+tar -cf "$bundle/source/tool-downloads.tar" --null -T "$root/tool-download-paths"
+# Collect actual source license/notice files for review. Not a complete
+# per-file legal audit; retain full source separately inside the envelope.
+find vlc/contrib/contrib-android-arm-linux-androideabi -maxdepth 4 -type f \
+  \( -iname 'copying*' -o -iname 'license*' -o -iname 'notice*' -o -iname 'copyright*' -o -iname 'patents*' \) -print0 > "$root/license-paths"
+find vlc libvlc -maxdepth 1 -type f \
+  \( -iname 'copying*' -o -iname 'license*' -o -iname 'notice*' -o -iname 'copyright*' \) -print0 >> "$root/license-paths"
+test -s "$root/license-paths"
+tar -czf "$audit/source-license-files.tar.gz" --null -T "$root/license-paths"
+cp "$audit/source-license-files.tar.gz" "$bundle/source/"
+cp "$audit/configs.tar.gz" "$bundle/source/"
+cp "$audit/static-modules.c.txt" "$bundle/source/"
+cp "$audit/module-license-screen.tsv" "$bundle/source/"
+cp "$audit/contrib-source-sha256.txt" "$bundle/source/"
+cp "$audit/toolchain.txt" "$bundle/source/"
+cp "$audit/vlc-revision.txt" "$bundle/source/"
+cp "$audit/image-digests.txt" "$bundle/source/"
+printf '%s\n' 'Internal lab candidate only. Not approved for public binary distribution or production use.' > "$bundle/STATUS.txt"
+(cd "$bundle" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$root/internal-test-sha256.txt")
+cp "$root/internal-test-sha256.txt" "$bundle/SHA256SUMS"
+tar -cf "$root/internal-test.tar" -C "$bundle" .
+sha256sum "$root/internal-test.tar" > "$audit/internal-test-plaintext-sha256.txt"
+cat > "$root/recipient.pem" <<'PEM'
+-----BEGIN CERTIFICATE-----
+MIIERTCCAq2gAwIBAgIUePnd3kC1gyMQLKNagl9TWtqdeLEwDQYJKoZIhvcNAQEL
+BQAwMjEwMC4GA1UEAwwnTGliVkxDIGludGVybmFsIHRlc3QgYXJ0aWZhY3QgcmVj
+aXBpZW50MB4XDTI2MTIwNTEyNTI1N1oXDTI2MTIxOTEyNTI1N1owMjEwMC4GA1UE
+AwwnTGliVkxDIGludGVybmFsIHRlc3QgYXJ0aWZhY3QgcmVjaXBpZW50MIIBojAN
+BgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0o9klnX2+oW0FL/4UP1/XYbyMbFX
+ftvs9pqumAs2D3yrSjd+ZbEWP5ncc31Zme+iSgnpk5bM03FxcDdcUvhi5p4hLA2B
+GVkBmFv8FjAjIkItgxbPRLt+/Nvc7pVJdGlsJSQRHV1czYnkh1iz8nMr2Dgn7mtu
+1GdTzFGkMRmqx8QrDfaozrz6S0a8kO/i9yJpQc54ePY/uIN1jzgv7lQEKdWE9tGM
+Slt0zt1wk8iWlk1QGvxIrYvaesy365shqD4crccly69XGw3UmSFoWY5RtBCFC05Q
+mHpQUCzYJcMp/TnYFhuOt32Hq9xGf7yJtA4aYYS6oPBHQi49FazuQATOM9AG1xMk
+W7E2onOmrJKJqyIZrbgNrCDJbzeFOfajHDTernQ2nfEqxWBkg+2+0RD6niBJyQsH
+VYhuUzPFMfOa7f+tt3MCuHg5Qi3Ajh85Okyfl3FzxmKn+EmXVjO02IeZe1Ixr+ow
+765mC86XoPxNb8/7q1omEROVIytFJcaO1tKTAgMBAAGjUzBRMB0GA1UdDgQWBBQP
+ZtUhegI7QwoXW+WTV8Pp6AULUTAfBgNVHSMEGDAWgBQPZtUhegI7QwoXW+WTV8Pp
+6AULUTAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQAPq/K1YWRG
++UpEQP3i9MHJjtFBU9Lcb0Ahp1avpUNyU4cWq9baqjTM46tw2FchvAUvNrCPuMzm
+qFNYYE+G2IYKgCdDxFQpvyOR6ie2youU82/e4a7sLXPthoH5Bn38S9aiyOSm618O
+QYMPU4DDdSdB/d7iYHbv+nkNMTh6O0AyIV8s2Se7hsm2Cai05pkGRBq0IZHZhjYY
+nIzJpX/FL+yv2YKOtNQvLM6OUn3yANxvnkXx8vHR42FD/pPRTcEp86bgqYnQLjXJ
+H+O66NzH7mahlK3IK4u7gwKier7s2+AAMWgsPEasEECOdKJSJEc9y2GqfVQEx6td
+JLOy5E93uZZQmbGncMz680tbHDv5f6dmnTdG0pAPGLi56vMGXe5Yi4mzEy+o5HsS
+9XL420Y7OKw/O+tTubr9DxwYSiitra8RWsK3xfRTyY1CIExcpyDTF8ffsbyULbps
+QQtOu26kQLgfeDZbW0Xz89o3IN1x6q5Frt32YKYgQFWx1cnXzSWUbyY=
+-----END CERTIFICATE-----
+PEM
+openssl cms -encrypt -binary -aes-256-gcm -in "$root/internal-test.tar" -outform DER -out "$audit/internal-test.cms" "$root/recipient.pem"
+sha256sum "$audit/internal-test.cms" > "$audit/internal-test-cms-sha256.txt"
+echo 'Encrypted internal candidate and source evidence prepared; no plaintext binary published.'
+
