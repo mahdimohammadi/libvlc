@@ -37,6 +37,9 @@ p = Path("buildsystem/compile-libvlc.sh")
 s = p.read_text()
 assert s.count("--enable-lua") >= 1 and "--enable-realrtsp" in s
 s = s.replace("--enable-lua", "--disable-lua").replace("--enable-realrtsp", "--disable-realrtsp")
+# ZVBI 0.2.35 includes GPL-only packet-830.c in its static library.
+assert s.count("--enable-zvbi") == 2
+s = s.replace("--enable-zvbi", "--disable-zvbi")
 needle = '    symbols=$("\u0024{CROSS_TOOLS}nm" -g $file)'
 # Use the unique archive loop anchor from the pinned upstream script.
 assert s.count(needle) == 1
@@ -45,7 +48,7 @@ guard = '''    # Inspect the license metadata actually embedded in the archive.
     marker_file="$VU_AUDIT_DIR/.module-strings"
     strings -a "$file" > "$marker_file"
     case "$name" in
-        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate|hqdn3d|deinterlace)
+        access_realrtsp|dolby_surround_decoder|headphone_channel_mixer|mono|dummy|file_logger|syslog|lua|vod_rtsp|stream_out_cycle|stream_out_rtp|rotate|hqdn3d|deinterlace|zvbi)
             printf '%s\\t%s\\n' "$name" "EXCLUDE_KNOWN_GPL" >> "$VU_AUDIT_DIR/module-license-screen.tsv"
             continue ;;
     esac
@@ -86,11 +89,11 @@ printf 'module\tarchive_member\n' > "$audit/module-archive-members.tsv"
 ./buildsystem/compile-libvlc.sh -a armeabi-v7a --license a --release
 rm -f "$audit/.module-strings"
 test -s "$audit/libvlc-link.map"
-if grep -Eq '^(hqdn3d|deinterlace)[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
+if grep -Eq '^(hqdn3d|deinterlace|zvbi)[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
     echo 'BLOCK: modules with GPL implementation headers retained.'
     exit 1
 fi
-if grep -Eq '/lib(hqdn3d|deinterlace)_plugin\.a\(' "$audit/libvlc-link.map"; then
+if grep -Eq '/lib(hqdn3d|deinterlace|zvbi)_plugin\.a\(|/libzvbi\.a\(' "$audit/libvlc-link.map"; then
     echo 'BLOCK: excluded plugin occurs in final linker map.'
     exit 1
 fi
