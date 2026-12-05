@@ -83,7 +83,26 @@ for required in avi avcodec avformat mediacodec android_display mkv mp4 mjpeg; d
     grep -Fxq "$(printf '%s\tKEEP_LGPL_METADATA' "$required")" "$audit/module-license-screen.tsv" || { echo "Missing required playback module: $required"; exit 1; }
 done
 printf 'sdk.dir=%s\n' "$ANDROID_SDK" > local.properties
-gradle --no-daemon :libvlc:assembleRelease
+# Maven Central may temporarily rate-limit shared hosted runner IPs.
+# Retry only transient network failures, never compilation/license failures.
+gradle_ok=0
+for attempt in 1 2 3 4 5; do
+  echo "Gradle packaging attempt $attempt/5"
+  if gradle --no-daemon :libvlc:assembleRelease 2>&1 | tee "$audit/gradle-attempt-$attempt.log"; then
+    gradle_ok=1
+    break
+  fi
+  if ! grep -Eqi 'status code (429|502|503|504)|Too Many Requests|Connection reset|Read timed out|Connect timed out' "$audit/gradle-attempt-$attempt.log"; then
+    echo 'Non-transient Gradle error; stopping.'
+    exit 1
+  fi
+  if [ "$attempt" -lt 5 ]; then
+    delay=$((60 * 2 ** (attempt - 1)))
+    echo "Temporary repository/network failure; retry in $delay seconds."
+    sleep "$delay"
+  fi
+done
+test "$gradle_ok" -eq 1
 find libvlc/build/outputs/aar -type f -name '*.aar' -print > "$audit/aar-paths.txt"
 test "$(wc -l < "$audit/aar-paths.txt")" -eq 1
 aar="$(cat "$audit/aar-paths.txt")"
