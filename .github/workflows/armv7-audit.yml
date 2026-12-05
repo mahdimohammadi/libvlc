@@ -40,7 +40,7 @@ jobs:
           # Change ownership only of the disposable build workspace.
           sudo chown -R "$uid:$gid" build-work
           trap 'sudo chown -R "$(id -u):$(id -g)" build-work/audit' EXIT
-          docker run --rm --entrypoint /bin/bash -v "$PWD/build-work:/work" -v "$PWD/scripts/build-audit.sh:/build-audit.sh:ro" -w /work "$IMAGE" /bin/bash -c 'id; test -w /work; test -w /work/audit; exec bash /build-audit.sh'
+          docker run --rm --entrypoint /bin/bash -v "$PWD/build-work:/work" -v "$PWD/scripts/build-audit.sh:/build-audit.sh:ro" -w /work "$IMAGE" -c 'id; test -w /work; test -w /work/audit; exec bash /build-audit.sh'
       - name: Retain audit evidence only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
