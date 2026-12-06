@@ -24,6 +24,20 @@ test -n "${ANDROID_NDK:-}"
 ./buildsystem/get-vlc.sh
 git -C vlc merge-base --is-ancestor c9dde25a62c4612d71250c4eb845154e0ea9e13e HEAD
 test "$(git -C vlc rev-parse HEAD^{tree})" = 51cd6594e1e0fde1173801b1b0e1ce0df9dd216c
+# Recipient-style native rebuild proof, isolated lab branch only.
+test "$(git rev-parse HEAD^{tree})" = 962235e79cbaafe88055d38eba089a4f73117667
+python3 - <<'PY'
+from pathlib import Path
+p = Path("vlc/lib/core.c")
+s = p.read_text()
+needle = "    return VERSION_MESSAGE;"
+assert s.count(needle) == 1
+p.write_text(s.replace(needle, '    return VERSION_MESSAGE " VU_NATIVE_RELINK_PROOF_20261206";'))
+PY
+git -C vlc diff -- lib/core.c > "$audit/native-recipient-change.patch"
+test -s "$audit/native-recipient-change.patch"
+git -C vlc add lib/core.c
+git -C vlc commit -m 'Lab recipient native version marker'
 git -C vlc log -1 --format='%H %T %s' > "$audit/vlc-revision.txt"
 git -C vlc diff --stat c9dde25a62c4612d71250c4eb845154e0ea9e13e HEAD >> "$audit/vlc-revision.txt"
 # The upstream contrib license switch does not exclude GPL VLC plugins.
@@ -170,12 +184,21 @@ test -s /tmp/libvlc-inspect.so
 file /tmp/libvlc-inspect.so > "$audit/abi.txt"
 grep -q 'ARM' "$audit/abi.txt"
 sha256sum /tmp/libvlc-inspect.so > "$audit/native-sha256.txt"
+grep -aFq 'VU_NATIVE_RELINK_PROOF_20261206' /tmp/libvlc-inspect.so
+printf '%s\n' 'Native version marker verified in compiled ARMv7 ELF' > "$audit/native-recipient-marker.txt"
 strings /tmp/libvlc-inspect.so | grep -E -- '(^.*license: (L?GPL)|--(enable|disable)-(gpl|nonfree|postproc)|Licensed under the terms of the GNU (Lesser )?General Public License|^\.\./configure)' > "$audit/native-license-config.txt" || true
 find vlc -type f \( -name 'libvlcjni-modules.c' -o -name config.log -o -name config.mak -o -name config.h \) -print > "$audit/config-paths.txt"
 find vlc libvlc -type f -name libvlcjni-modules.c -exec cat {} \; > "$audit/static-modules.c.txt"
 test -s "$audit/static-modules.c.txt"
 find vlc/contrib/arm-linux-androideabi -type f \( -name '*.pc' -o -name '*.a' \) | sort > "$audit/contrib-files.txt"
 find vlc/contrib/tarballs -maxdepth 1 -type f -exec sha256sum {} + > "$audit/contrib-source-sha256.txt"
+python3 - "$audit/contrib-source-sha256.txt" <<'PY'
+import hashlib, sys
+from pathlib import Path
+rows = sorted(Path(sys.argv[1]).read_text().splitlines())
+assert len(rows) == 54, len(rows)
+assert hashlib.sha256(("\n".join(rows)+"\n").encode()).hexdigest() == "437a5dd5b5056cd5820a9ee58b2d7b021f9aa532fc1cb8282c2b9e2cfdaef0dc", "Contrib source hashes differ from Build #9"
+PY
 find vlc/contrib/src -name rules.mak -print | sort > "$audit/contrib-recipe-paths.txt"
 # Preserve configuration and module evidence, not candidate binary.
 tar -czf "$audit/configs.tar.gz" -T "$audit/config-paths.txt"
@@ -195,6 +218,7 @@ mkdir -p "$bundle/source"
 cp "$aar" "$bundle/libvlc-3.6.5-armv7-test.aar"
 cp /build-audit.sh "$bundle/source/build-audit.sh"
 cp "$audit/local-license-filter.patch" "$bundle/source/"
+cp "$audit/native-recipient-change.patch" "$audit/native-recipient-marker.txt" "$bundle/source/"
 git archive --format=tar.gz --prefix=libvlcjni/ HEAD > "$bundle/source/libvlcjni.tar.gz"
 git -C vlc archive --format=tar.gz --prefix=vlc/ HEAD > "$bundle/source/vlc-patched.tar.gz"
 tar -cf "$bundle/source/contrib-downloads.tar" vlc/contrib/tarballs
