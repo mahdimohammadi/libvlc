@@ -1,8 +1,8 @@
-name: ARMv7 LibVLC build audit
+name: ARMv7 consolidated LGPL candidate audit
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [lab/consolidated-lgpl-candidate]
     paths:
       - '.github/workflows/armv7-audit.yml'
       - 'scripts/build-audit.sh'
