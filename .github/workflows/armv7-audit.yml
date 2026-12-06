@@ -1,8 +1,8 @@
-name: ARMv7 LibVLC build audit
+name: ARMv7 native recipient relink proof
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [lab/native-relink-proof]
     paths:
       - '.github/workflows/armv7-audit.yml'
       - 'scripts/build-audit.sh'
