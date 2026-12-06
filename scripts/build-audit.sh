@@ -12,6 +12,7 @@ git clone --single-branch --branch libvlcjni-3.x --no-tags https://code.videolan
 cd "$root/upstream"
 git checkout --detach 965e8648717076654f463ae64ee1d008d7ff282d
 test "$(git rev-parse HEAD)" = 965e8648717076654f463ae64ee1d008d7ff282d
+test "$(git rev-parse HEAD^{tree})" = 962235e79cbaafe88055d38eba089a4f73117667
 test -n "${ANDROID_SDK:-}"
 test -n "${ANDROID_NDK:-}"
 {
@@ -81,14 +82,65 @@ needle = 'LOCAL_LDFLAGS := -L$(VLC_CONTRIB)/lib'
 assert s.count(needle) == 1
 s = s.replace(needle, needle + '\nLOCAL_LDFLAGS += -Wl,-Map,/work/audit/libvlc-link.map')
 p.write_text(s)
+from pathlib import Path
+import re
+def cut(s, start, end):
+    assert s.count(start) == 1 and s.count(end) == 1, (start,end)
+    i = s.index(start); j = s.index(end,i)
+    return s[:i] + s[j:]
+p = Path("libvlc/src/org/videolan/libvlc/RendererDiscoverer.java")
+s = p.read_text()
+assert "under the terms of the GNU General Public License" in s
+p.unlink()
+p = Path("libvlc/jni/libvlcjni.c")
+s = p.read_text()
+s = cut(s, '    GET_CLASS(fields.RendererDiscoverer.clazz,', '    GET_CLASS(fields.Dialog.clazz,')
+s = cut(s, '    GET_ID(GetStaticMethodID,\n           fields.RendererDiscoverer.createDescriptionFromNativeID,', '    GET_ID(GetStaticMethodID,\n           fields.Dialog.displayErrorFromNativeID,')
+for line in ('    (*env)->DeleteGlobalRef(env, fields.RendererDiscoverer.clazz);\n', '    (*env)->DeleteGlobalRef(env, fields.RendererDiscoverer.Description.clazz);\n'):
+    assert s.count(line) == 1
+    s = s.replace(line, "")
+assert "RendererDiscoverer" not in s
+p.write_text(s)
+p = Path("libvlc/jni/libvlcjni-rendererdiscoverer.c")
+s = p.read_text()
+# Retain the original LGPL header and RendererItem release function used by
+# MediaPlayer/DisplayManager, but remove the JNI discovery entry points.
+s = cut(s, "static const libvlc_event_type_t rd_events[]", "void\nJava_org_videolan_libvlc_RendererItem_nativeReleaseItem")
+assert "RendererDiscoverer" not in s and "RendererItem_nativeReleaseItem" in s
+p.write_text(s)
+p = Path("libvlc/jni/utils.h")
+s = p.read_text()
+block = """    struct {
+        struct {
+            jclass clazz;
+        } Description;
+        jclass clazz;
+        jmethodID createDescriptionFromNativeID;
+        jmethodID createItemFromNativeID;
+    } RendererDiscoverer;
+"""
+assert s.count(block) == 1
+p.write_text(s.replace(block, ""))
+for p in Path("libvlc").rglob("*"):
+    if p.is_file() and p.suffix in (".java",".c",".h",".mk"):
+        assert "RendererDiscoverer" not in p.read_text(errors="replace"), str(p)
+print("Local renderer discovery exclusion source checks passed")
+# Separate JNI linkage evidence.
+p = Path("libvlc/jni/Android.mk")
+s = p.read_text()
+needle = "LOCAL_LDLIBS := -llog"
+assert s.count(needle) == 1
+s = s.replace(needle, "LOCAL_LDFLAGS += -Wl,-Map,/work/audit/libvlcjni-link.map\n" + needle)
+p.write_text(s)
 PY
-git diff -- buildsystem/compile-libvlc.sh libvlc/build.gradle libvlc/jni/Android.mk > "$audit/local-license-filter.patch"
+git diff -- buildsystem/compile-libvlc.sh libvlc/build.gradle libvlc/jni/Android.mk libvlc/jni/libvlcjni.c libvlc/jni/libvlcjni-rendererdiscoverer.c libvlc/jni/utils.h libvlc/src/org/videolan/libvlc/RendererDiscoverer.java > "$audit/local-license-filter.patch"
 git -C vlc grep -n -E 'VLC_MODULE_LICENSE|VLC_LICENSE_(GPL|LGPL)' -- include/vlc_plugin.h modules > "$audit/source-license-macros.txt"
 printf 'module\tmetadata_screen\n' > "$audit/module-license-screen.tsv"
 printf 'module\tarchive_member\n' > "$audit/module-archive-members.tsv"
 ./buildsystem/compile-libvlc.sh -a armeabi-v7a --license a --release
 rm -f "$audit/.module-strings"
 test -s "$audit/libvlc-link.map"
+test -s "$audit/libvlcjni-link.map"
 if grep -Eq '^(hqdn3d|deinterlace|zvbi)[[:space:]]+KEEP_' "$audit/module-license-screen.tsv"; then
     echo 'BLOCK: modules with GPL implementation headers retained.'
     exit 1
@@ -161,6 +213,22 @@ aar="$(cat "$audit/aar-paths.txt")"
 sha256sum "$aar" > "$audit/aar-sha256.txt"
 unzip -l "$aar" > "$audit/aar-contents.txt"
 unzip -Z1 "$aar" > "$audit/aar-entry-names.txt"
+# Inspect both managed and JNI binary, rather than only Native plugin metadata.
+python3 - "$aar" <<'PY'
+import io, sys, zipfile
+from pathlib import Path
+with zipfile.ZipFile(sys.argv[1]) as z:
+    with zipfile.ZipFile(io.BytesIO(z.read("classes.jar"))) as classes:
+        assert not any("RendererDiscoverer" in n for n in classes.namelist())
+        assert not any(b"org/videolan/libvlc/RendererDiscoverer" in classes.read(n) for n in classes.namelist() if n.endswith(".class"))
+    b = z.read("jni/armeabi-v7a/libvlcjni.so")
+    assert b"org/videolan/libvlc/RendererDiscoverer" not in b
+    assert b"Java_org_videolan_libvlc_RendererDiscoverer_" not in b
+cfg = Path("vlc/contrib/contrib-android-arm-linux-androideabi/ffmpeg/config.h").read_text()
+for flag in ("GPL", "NONFREE", "VERSION3", "POSTPROC", "AVFILTER"):
+    assert "#define CONFIG_" + flag + " 0" in cfg, flag
+print("Managed, JNI and FFmpeg exclusion checks passed.")
+PY
 if grep -q '^assets/lua/' "$audit/aar-entry-names.txt"; then
   echo 'BLOCK: Lua assets still packaged.'
   exit 1
@@ -176,6 +244,13 @@ find vlc libvlc -type f -name libvlcjni-modules.c -exec cat {} \; > "$audit/stat
 test -s "$audit/static-modules.c.txt"
 find vlc/contrib/arm-linux-androideabi -type f \( -name '*.pc' -o -name '*.a' \) | sort > "$audit/contrib-files.txt"
 find vlc/contrib/tarballs -maxdepth 1 -type f -exec sha256sum {} + > "$audit/contrib-source-sha256.txt"
+python3 - "$audit/contrib-source-sha256.txt" <<'PY'
+import hashlib, sys
+from pathlib import Path
+rows = sorted(Path(sys.argv[1]).read_text().splitlines())
+assert len(rows) == 54, len(rows)
+assert hashlib.sha256(("\n".join(rows)+"\n").encode()).hexdigest() == "437a5dd5b5056cd5820a9ee58b2d7b021f9aa532fc1cb8282c2b9e2cfdaef0dc", "Contrib source hashes differ from Build #9"
+PY
 find vlc/contrib/src -name rules.mak -print | sort > "$audit/contrib-recipe-paths.txt"
 # Preserve configuration and module evidence, not candidate binary.
 tar -czf "$audit/configs.tar.gz" -T "$audit/config-paths.txt"
@@ -219,6 +294,44 @@ cp "$audit/contrib-source-sha256.txt" "$bundle/source/"
 cp "$audit/toolchain.txt" "$bundle/source/"
 cp "$audit/vlc-revision.txt" "$bundle/source/"
 cp "$audit/image-digests.txt" "$bundle/source/"
+# Retain actual post-patch and generated input evidence in the encrypted bundle.
+# Never add this expanded evidence or any plaintext binary to the public audit directory.
+cp "$audit/libvlcjni-link.map" "$bundle/source/"
+python3 - "$bundle/source/contrib-actual-inputs.tar.gz" <<'PY'
+import os, re, sys, tarfile
+from pathlib import Path
+root = Path.cwd()
+contrib = root / "vlc/contrib/contrib-android-arm-linux-androideabi"
+installed = root / "vlc/contrib/arm-linux-androideabi/include"
+ndk = Path(os.environ["ANDROID_NDK"]) / "sources/android/cpufeatures"
+suffix = re.compile(r"\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl|tcc|s|asm|in|y|l|cmake|d|plo|po|m4|mk|py|pl|sh)$", re.I)
+name = re.compile(r"^(?:Makefile(?:\..*)?|CMakeLists\.txt|meson\.build|configure(?:\.ac|\.in)?|(?:COPYING|LICENSE|LICENCE|NOTICE|PATENTS|COPYRIGHT)(?:[._-].*)?)$", re.I)
+count = 0
+with tarfile.open(sys.argv[1], "w:gz", compresslevel=3, dereference=False) as t:
+    for folder in (contrib, installed):
+        assert folder.is_dir(), folder
+        for f in folder.rglob("*"):
+            if not f.is_file() and not f.is_symlink(): continue
+            if installed in f.parents or suffix.search(f.name) or name.match(f.name):
+                t.add(f, arcname=str(f.relative_to(root)), recursive=False)
+                count += 1
+    for f in (ndk / "cpu-features.c", ndk / "cpu-features.h"):
+        assert f.is_file(), f
+        t.add(f, arcname="ndk-cpufeatures/" + f.name, recursive=False)
+        count += 1
+    generated_version = [f for f in (root / "vlc/include/vlc/libvlc_version.h", root / "vlc/build-android-arm-linux-androideabi/include/vlc/libvlc_version.h") if f.is_file()]
+    assert generated_version, "Missing generated LibVLC version header"
+    for f in (root / "vlc/src/revision.c", *generated_version):
+        assert f.is_file(), f
+        t.add(f, arcname=str(f.relative_to(root)), recursive=False)
+        count += 1
+    for f in (root / "vlc/build-android-arm-linux-androideabi/ndk").glob("*"):
+        if f.is_file() and suffix.search(f.name):
+            t.add(f, arcname=str(f.relative_to(root)), recursive=False)
+            count += 1
+assert count > 1000, count
+print("Retained actual source/header/config/dependency entries:", count)
+PY
 printf '%s\n' 'Internal lab candidate only. Not approved for public binary distribution or production use.' > "$bundle/STATUS.txt"
 (cd "$bundle" && find . -type f -print0 | sort -z | xargs -0 sha256sum > "$root/internal-test-sha256.txt")
 cp "$root/internal-test-sha256.txt" "$bundle/SHA256SUMS"
@@ -254,4 +367,3 @@ PEM
 openssl cms -encrypt -binary -aes-256-gcm -in "$root/internal-test.tar" -outform DER -out "$audit/internal-test.cms" "$root/recipient.pem"
 sha256sum "$audit/internal-test.cms" > "$audit/internal-test-cms-sha256.txt"
 echo 'Encrypted internal candidate and source evidence prepared; no plaintext binary published.'
-
